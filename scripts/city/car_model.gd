@@ -34,6 +34,14 @@ func build(def: Dictionary, rest_y: float, wheels: Array, paint: Color) -> void:
 	add_child(body)
 	body.rotation.y = deg_to_rad(float(def.get("model_yaw", 180.0)))
 	body.position.y = rest_y
+	if merged.has("shadow"):
+		# the shadow comes from a one surface stand in (mesh_merge.gd), not from each material
+		bmi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		var sh := MeshInstance3D.new()
+		sh.mesh = merged["shadow"]
+		sh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+		sh.visibility_range_end = 80.0
+		body.add_child(sh)
 	var look := "tyre__" + str(def.get("tire_look", "road"))
 	var tm := _merged(str(def["tyre_model"]), look)
 	for w in wheels:
@@ -44,6 +52,8 @@ func build(def: Dictionary, rest_y: float, wheels: Array, paint: Color) -> void:
 		var t := MeshInstance3D.new()
 		t.mesh = tm["mesh"]
 		t.visibility_range_end = 110.0
+		if merged.has("shadow"):
+			t.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF   # (sits in the body's shadow anyway)
 		var tmats: Array = tm["mats"]
 		for i in tmats.size():
 			t.set_surface_override_material(i, _material(tmats[i], paint))

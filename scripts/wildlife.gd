@@ -270,6 +270,7 @@ func _lod() -> void:
 			g.visibility_range_end_margin = 2.0
 			if kind in ["bird", "frog", "butterfly", "squirrel"]:
 				g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	PerfKit.trim(self, 0.0, 0.03)
 
 
 func _cat() -> Node3D:
@@ -488,6 +489,28 @@ func released() -> void:
 
 var _lod_acc := 0.0
 var _lod_skip := 0
+## an animal only casts shadows inside half of the distance it is drawn to: every part is
+## drawn again into each shadow split, and a rabbit's shadow 20 m off is a couple of pixels
+var _shadow_far := -1.0
+var _shadow_now := true
+var _casters: Array[GeometryInstance3D] = []
+
+
+func _shadows(v: bool) -> void:
+	if _shadow_far < 0.0:
+		# first call: who casts, and from how far
+		_shadow_far = 10.0
+		for g in find_children("*", "GeometryInstance3D", true, false):
+			var gi := g as GeometryInstance3D
+			_shadow_far = maxf(_shadow_far, gi.visibility_range_end * 0.5)
+			if gi.cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_ON:
+				_casters.append(gi)
+		if _shadow_now == v:
+			return
+	_shadow_now = v
+	for g in _casters:
+		if is_instance_valid(g):
+			g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if v else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 static var _cam_pos := Vector3.ZERO
 static var _cam_frame := -1
 
@@ -508,6 +531,8 @@ func _process(dt: float) -> void:
 		return
 	var far := Vector2(position.x - _cam_pos.x, position.z - _cam_pos.z).length()
 	_lod_skip = 1 if far < 22.0 else (3 if far < 40.0 else 6)
+	if PerfKit.active() and (far < _shadow_far) != _shadow_now:
+		_shadows(far < _shadow_far)
 	if kind == "hawk":
 		_lod_skip = 1
 	dt = minf(_lod_acc, 0.1)

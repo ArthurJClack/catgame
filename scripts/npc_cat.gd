@@ -1,6 +1,7 @@
 class_name NpcCat
 extends Node3D
-## wandering background cat: idles, looks around, walks, trots, zooms, sits.
+## wandering background cat: idles, looks around, walks, trots, zooms, sits, and keeps an eye on
+## a cat that's near it (see "watching" below).
 ## and it plays tag with you:
 ##   - hang about near it and it may crouch, wiggle and come charging at you. reach you = a soft
 ##     play bop (the same one cat_spar.gd uses: dodge / parry it like any other), then it bolts:
@@ -62,9 +63,86 @@ func _ready() -> void:
 	rig.pattern = pattern
 	rig.socks = socks
 	rig.eye_color = eye
+	rig.lod_ok = true
 	add_child(rig)
 	yaw = rotation.y
 	rng.randomize()
+
+
+# ---- watching
+# a cat keeps tabs on another cat nearby the way real ones do: an ear swings to it first, then
+# the head follows it, and the body only turns if it stays behind. movement is what holds the
+# eye: a cat that just stands there gets boring after a few seconds (unless it's right under its
+# nose), one that settles down close by gets a slow blink, nose to nose gets a sniff
+const WATCH_R := 5.0         # m: a cat inside this gets watched
+const NECK := 1.2            # rad the head turns before the body has to
+var watch := true            # false = the old random glances only
+var interest := 0.0          # 0..1 how much of its attention the nearby cat has (tests)
+var _watch_prev := Vector3.INF
+var _behind_t := 0.0
+var _behind_side := 0.0
+var _hear_cd := 0.0
+var _calm_t := 0.0
+var _sniff_cd := 3.0
+
+
+func _watch(dt: float) -> void:
+	_sniff_cd = maxf(_sniff_cd - dt, 0.0)
+	_hear_cd = maxf(_hear_cd - dt, 0.0)
+	var w: Node3D = _nearest_cat(WATCH_R) if watch else null
+	var calm: bool = state == "idle" or state == "sit" or (state == "move" and want_speed < 1.0)
+	if w == null or not calm or react_t > 0.0:
+		interest = maxf(interest - dt, 0.0)
+		_watch_prev = Vector3.INF
+		_behind_t = 0.0
+		_calm_t = minf(_calm_t, 0.0)
+		rig.look_pitch = LowPoly.damp(rig.look_pitch, 0.0, 4.0, dt)
+		return
+	var mp := CatSpar.pos_of(w)
+	var to := mp - global_position
+	var d := to.length()
+	var mv := mp.distance_to(_watch_prev) / maxf(dt, 0.001) if _watch_prev.is_finite() else 0.0
+	_watch_prev = mp
+	# movement tops the interest up (more the closer it is), standing still lets it run down in ~6 s
+	var pull := clampf(mv / 1.2, 0.0, 1.0) * (1.0 - d / WATCH_R) * 3.0 + (1.5 if d < 1.2 else 0.0)
+	interest = clampf(interest + (pull - 0.16) * dt, 0.0, 1.0)
+	if interest < 0.25:
+		_behind_t = 0.0
+		rig.look_pitch = LowPoly.damp(rig.look_pitch, 0.0, 4.0, dt)
+		return
+	# heard before seen: a cat running / landing nearby pulls an ear round (cat_rig.hear)
+	if mv > 2.2 and _hear_cd <= 0.0:
+		_hear_cd = 0.7
+		rig.hear(mp, clampf(0.3 + mv * 0.08, 0.0, 0.8))
+	var rel := wrapf(atan2(-to.x, -to.z) - yaw, -PI, PI)
+	var sees := absf(rel) < NECK + 0.05
+	if sees:
+		_behind_side = 0.0
+	elif _behind_side == 0.0 or absf(rel) < 2.4:
+		_behind_side = signf(rel)   # (dead astern it keeps the shoulder it picked: no flip flopping)
+	look_target = (clampf(rel, -NECK, NECK) if sees else _behind_side * NECK) * (1.0 if state != "move" else 0.6)
+	look_t = maxf(look_t, 0.5)   # (the random glances wait)
+	# up at a cat on the fence, down at one below
+	var pitch := clampf(atan2(to.y, maxf(Vector2(to.x, to.z).length(), 0.2)), -0.4, 0.7) if sees else 0.0
+	rig.look_pitch = LowPoly.damp(rig.look_pitch, pitch, 5.0, dt)
+	if sees:
+		_behind_t = 0.0
+	else:
+		# over the shoulder as far as the neck goes, then it turns round (a sitting cat stays sat)
+		_behind_t += dt
+		if _behind_t > 1.2 and state == "idle":
+			yaw += _behind_side * 3.0 * dt
+	# a cat that has come to rest close by, in view: the slow blink
+	if sees and d < 2.5 and mv < 0.1 and state != "move":
+		_calm_t += dt
+		if _calm_t > 2.5:
+			_calm_t = -rng.randf_range(3.0, 6.0)
+			rig.soma.act("blink")
+	else:
+		_calm_t = minf(_calm_t, 0.0)
+	if sees and d < 0.45 and mv < 0.6 and _sniff_cd <= 0.0 and state != "move":
+		_sniff_cd = 7.0
+		rig.soma.act("sniff")
 
 
 func _blocked(to: Vector3) -> bool:
@@ -203,7 +281,8 @@ func _process(dt: float) -> void:
 	rig.sit = move_toward(rig.sit, 1.0 if (state == "sit" and speed < 0.1) else 0.0, dt * 2.0)
 	var low := 0.75 if state == "stalk" else (0.25 if state == "chase" else 0.0)
 	rig.crouch = move_toward(rig.crouch, low, dt * 4.0)
-	# look around when idle
+	# keeps an eye on a cat that's close (ears, then head, then the body), else looks around
+	_watch(dt)
 	look_t -= dt
 	if look_t < 0.0:
 		look_t = rng.randf_range(0.8, 2.5)

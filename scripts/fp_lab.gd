@@ -169,7 +169,7 @@ func _setup_views() -> void:
 	elif player.paws.visible:
 		errors.append("first person: the old viewmodel paws are still showing")
 	for c in ([] if legacy else player.rig.head_parts()):
-		if c.cast_shadow != SO:
+		if c.cast_shadow != SO and c.layers != 0:   # (tiny parts: not drawn at all, PerfKit.trim)
 			errors.append("first person: head part %s is drawn (camera is inside it) cs=%d" % [player.rig.get_path_to(c), c.cast_shadow])
 			break
 	for c in player.rig.chest.get_children():

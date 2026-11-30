@@ -166,7 +166,13 @@ static func pbox(center: Vector3, size: Vector3, yaw: float, kind: String, tint 
 	node.rotation.y = yaw
 	(parent if parent else lv).add_child(node)
 	var mi := MeshInstance3D.new()
-	mi.mesh = PSX.box_mesh(size, 1.0, 1.2, 0.0 if size.y < 6.0 else -100.0, hash(center))
+	# 1.2 m cells keep the psx wobble + texture warp fine grained up close. a box past ~14 m gets
+	# at most 12 cells a side (a 150 m backdrop mesa was 80 000 triangles), one with no collider
+	# (the far mesas out in the haze) 6
+	var cell := 1.2
+	if PerfKit.active() and (size.y >= 6.0 or not collide):   # (low boxes keep the fine cells: their floor shading is per vertex)
+		cell = maxf(1.2, maxf(size.x, maxf(size.y, size.z)) / (12.0 if collide else 6.0))
+	mi.mesh = PSX.box_mesh(size, 1.0, cell, 0.0 if size.y < 6.0 else -100.0, hash(center))
 	mi.material_override = PSX.mat(kind, tint, emission)
 	node.add_child(mi)
 	return node

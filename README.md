@@ -212,6 +212,25 @@ across them, and the body height is damped in world space so it doesn't hop when
   walks / trots / canters over bumps, roots, rocks, a 15 deg cross slope and 7 cm stone steps, and every
   frame checks planted paws against the ground under them (ROUGHTEST PASS). `-- --show` = before/after video
 
+## frame rate (`scripts/perf_kit.gd`, `res://perflab.tscn`)
+
+- perf lab: `godot --headless --fixed-fps 60 --path . res://perflab.tscn -- --scene res://forest.tscn [--secs 6] [--ablate]`
+  prints what a frame costs: script ms per frame / per physics tick, nodes, lights, the heaviest meshes by who made them.
+  headless = script cost only; under xvfb (`--rendering-driver opengl3 --rendering-method gl_compatibility --resolution 320x180`)
+  it also gives draw calls + triangles, and `--draws` splits them into shadow passes and owners. `--ablate` switches each
+  script's processing off in turn (a poor man's profiler; noisy, read the big rows only). time the scripts headless: the
+  software renderer's threads make them look 2-3x slower under xvfb
+- what it found and what `PerfKit` does about it (all of it off with `CAT_OFF=perf` for before / after):
+  - shadows were 2/3 of the draw calls: every toe, whisker and pebble was drawn again into each shadow split.
+    `PerfKit.trim()` (cats, animals) and `tune_level()` (loose props of every level, run by GameMenu once a level has
+    settled) stop tiny parts casting and hide small things far away. animals cast shadows only inside half their draw distance
+  - desert + mountain drew ~1200 separate boxes, the far mesas at 1.2 m cells (80 000 triangles each): `PerfKit.merge()`
+    makes one mesh per material per 24 m tile, big / far boxes get bigger cells. anything that has to move must sit
+    under a parent of its own (not straight under the level root) so the merge leaves it alone
+  - city cars lost their lods in `mesh_merge.gd`: the merged mesh gets its own, plus a one surface shadow stand in
+  - cats that aren't being played (`rig.lod_ok`: farm cats, the practice cat, friends online) are posed less often
+    the further they are from the camera; prey no cat is near thinks at a fraction of the physics rate
+
 ## install + auto updates (windows)
 
 - grab **CatGame-Setup.exe** from the [latest release](https://github.com/ArthurJClack/catgame/releases/latest) and run it.
