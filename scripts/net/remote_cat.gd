@@ -39,6 +39,7 @@ func _build_rig() -> void:
 	rig.remote_life = true
 	rig.auto_listen = false
 	rig.set("_blink_t", 1e9)
+	rig.lod_ok = true
 	add_child(rig)
 	# paws must never land on the local player's capsule (it isn't there for the owner)
 	for p in get_tree().get_nodes_in_group("player"):

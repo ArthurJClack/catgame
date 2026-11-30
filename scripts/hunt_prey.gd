@@ -122,6 +122,7 @@ func _ready() -> void:
 	_build()
 	if not live:
 		return
+	PerfKit.trim(self, 26.0 if kind == "mouse" else 40.0, 0.012)   # ears, feet, eyes: no shadows; gone past where you could see it
 	net_id = all.size()
 	all.append(self)
 	add_to_group("prey")
@@ -284,20 +285,46 @@ func _go(st: int, t: float) -> void:
 			remove_from_group("prey")
 
 
+## prey no cat is anywhere near (past any hearing / sight range) think + move at a fraction of
+## the physics rate: 13 mice at 144 ticks a second was the forest's biggest script cost
+const LOD_NEAR := 16.0
+const LOD_MID := 30.0
+var _lod_n := 0
+var _lod_dt := 0.0
+
+
+func _lod_ticks() -> int:
+	var best := 1e9
+	for c in get_tree().get_nodes_in_group("cat"):   # (players, friends online, farm cats)
+		if c is Node3D:
+			best = minf(best, global_position.distance_squared_to(CatSpar.pos_of(c)))
+	return 1 if best < LOD_NEAR * LOD_NEAR else (3 if best < LOD_MID * LOD_MID else 6)
+
+
 func _physics_process(dt: float) -> void:
 	if not live:
 		return
-	_t += dt
 	if state == CAUGHT:
+		_t += dt
 		_wriggle(dt)
 		return
 	if state == TAKEN:
 		visible = false
 		return
 	if puppet:
+		_t += dt
 		_puppet_step(dt)
 		_sense_glow(dt)
 		return
+	if PerfKit.active():
+		_lod_dt += dt
+		_lod_n -= 1
+		if _lod_n > 0:
+			return
+		_lod_n = _lod_ticks()
+		dt = _lod_dt
+		_lod_dt = 0.0
+	_t += dt
 	state_t -= dt
 	if state == STUN:
 		_stun -= dt

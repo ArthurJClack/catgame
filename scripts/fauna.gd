@@ -48,6 +48,7 @@ func _ready() -> void:
 			var g := n as GeometryInstance3D
 			g.visibility_range_end = far
 			g.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF if kind in NO_SHADOW else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+	PerfKit.trim(self, 0.0, 0.03)   # beaks, toes, eyes of the bigger ones: no shadow of their own
 	match kind:
 		"duck", "duckling":
 			position.y = ForestLevel.WATER_Y
