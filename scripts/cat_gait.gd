@@ -24,6 +24,9 @@ const STRIDE_L := [0.26, 0.27, 0.36, 0.50, 0.66, 0.90, 1.14, 1.78, 2.65]
 # just behind it; the hind paw lands only a little ahead of the hip and drives back far behind it.
 # that offset is what lets the hind paw land in the forepaw's print at a real walking stride
 const STANCE_BIAS := [-0.06, -0.06, -0.2, -0.2]
+# with CatRig.real_joints the hind stance sits further forward: lifting 20% of a stance behind the
+# hip had the leg hanging straight back off the hip at toe off (hip swept ~130 deg)
+const STANCE_BIAS_REAL := [-0.06, -0.06, -0.08, -0.08]
 # fraction of the stride each paw spends on the ground
 const DUTY_V := [0.0, 0.3, 0.5, 0.9, 1.5, 2.4, 3.2, 6.0, 11.0]
 const DUTY_D := [0.80, 0.76, 0.70, 0.62, 0.48, 0.40, 0.36, 0.28, 0.20]
@@ -499,7 +502,7 @@ func update(dt: float, xf: Transform3D, vel: Vector3, yaw_rate: float, homes: Ar
 			# the swing is planned in body space: from where the paw left the ground (as the body
 			# saw it then) to its rest spot plus half a stance ahead. at touch down the hip is
 			# exactly half a stance behind the paw, whatever the body did in between
-			var tl: Vector3 = (homes[i] as Vector3) + ldir * stance_len * (0.5 * _vary[i] + STANCE_BIAS[i] * bias_w)
+			var tl: Vector3 = (homes[i] as Vector3) + ldir * stance_len * (0.5 * _vary[i] + (STANCE_BIAS_REAL[i] if CatRig.real_joints else STANCE_BIAS[i]) * bias_w)
 			if rough and (_aim[i] == 0 or (_aim[i] == 1 and sw_t[i] > 0.45)):
 				# pick the foothold where the paw will actually come down: the target rides with
 				# the body, so it's ahead of where it is now by however far the body still travels

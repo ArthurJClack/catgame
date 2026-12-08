@@ -17,6 +17,10 @@ const LEG := ["LF", "RF", "LH", "RH"]
 var _fall_vy := 0.0
 var _land_vy := 0.0
 var _land_age := 1.0
+var _wall_age := 9.0
+var _wall_vin := 0.0
+var _pre_wall_v := 0.0
+var _walled_prev := false
 const PARTS := ["chest", "pelvis", "head"]
 
 var player: CatPlayer
@@ -467,6 +471,15 @@ func _process(dt: float) -> void:
 				if d > m.clip_max:
 					m.clip_max = d
 					m.clip_what = "%s paw @%.2fs" % [LEG[i], t]
+	var walled: bool = player.climbing or player.wall_sliding or player.is_on_wall() or rig.scramble > 0.3 or rig.kick_w > 0.3
+	if walled and not _walled_prev:
+		_wall_age = 0.0
+		_wall_vin = maxf(_pre_wall_v, 2.0)
+	else:
+		_wall_age += dt
+	if not walled:
+		_pre_wall_v = player.velocity.length()
+	_walled_prev = walled
 	if not player.is_on_floor():
 		_fall_vy = maxf(-player.velocity.y, 0.0)
 		_land_age = 9.0
@@ -493,6 +506,10 @@ func _process(dt: float) -> void:
 				# about 16 cm to stop the body in, so a harder fall is a harder (real) stop
 				if _land_age < 0.25:
 					lim = maxf(lim, _land_vy * 1.2 if is_paw else _land_vy * _land_vy / (2.0 * 0.16) / 60.0 * 1.3)
+				# a fore paw meeting a wall (grab, slide, kick): it stops on the face at the speed the
+				# cat hits it, same as a paw meeting the ground on a landing
+				if is_paw and int(key.substr(1)) < 2 and _wall_age < 0.12:
+					lim = maxf(lim, _wall_vin * 1.3)
 				if is_paw and int(key.substr(1)) < 2 and (rig.is_swatting() or player.combat.busy()):
 					lim = 14.0   # a swat is a whip: 4 m/s paw tip, there and back in a few frames
 				if dv > lim:
