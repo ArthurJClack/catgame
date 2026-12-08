@@ -78,6 +78,11 @@ var dodge_gather := 0.0
 var dodge_dir := Vector3.ZERO
 var _ds := Vector3.ZERO          # landing settle spring: x sway (m), y squat (m), z nod (rad)
 var _dsv := Vector3.ZERO
+var _ds_push := Vector3.ZERO
+## landing kicks on the settle springs go in over ~3 frames, not as one velocity jump
+static var soft_touch := true
+## legs brake a landing body over the room they have instead of bottoming out (see _girdle_phys)
+static var soft_stop := true
 var _tw_c := 0.0                 # spine twist: the chest leads the turn ...
 var _tw_p := 0.0                 # ... the hips follow on a spring (overshoots a little)
 var _tw_pv := 0.0
@@ -1895,6 +1900,12 @@ func _dodge_springs(dt: float) -> void:
 	# landing settle: under-damped so a big dodge squats, sways and nods a couple of times
 	var kk := 220.0
 	var cc := 2.0 * 0.32 * sqrt(kk)
+	if _ds_push.length_squared() > 0.0:
+		var take := _ds_push * minf(1.0, dt * 22.0)
+		_dsv += take
+		_ds_push -= take
+		if _ds_push.length_squared() < 1e-8:
+			_ds_push = Vector3.ZERO
 	_dsv += (-kk * _ds - cc * _dsv) * dt
 	_ds += _dsv * dt
 	_ds = _ds.clamp(Vector3(-0.03, -0.04, -0.3), Vector3(0.03, 0.02, 0.3))
@@ -1946,7 +1957,11 @@ func _dodge_proc_body() -> void:
 func dodge_touch(v: Vector3) -> void:
 	if not proc_dodge:
 		return
-	_dsv += Vector3(v.x * 0.12, minf(v.y, 0.0) * 0.16, v.z * 0.21)
+	var kick := Vector3(v.x * 0.12, minf(v.y, 0.0) * 0.16, v.z * 0.21)
+	if soft_touch:
+		_ds_push += kick   # fed in over a few frames (a velocity kick in one frame is a pop)
+	else:
+		_dsv += kick
 
 
 ## dodge body pose, added on top of the normal air pose (the legs are in the air pose block)
@@ -2044,10 +2059,25 @@ func _girdle_phys(h: int, y: float, yt: float, fl: Array, homes: Array, glo: flo
 		if y < ymin:
 			# the leg is folded as far as it goes: it holds the body up off the paw
 			a += ease * clampf(4.0 * w1 * (ymin - y) - 4.0 * sqrt(w1) * v, 0.0, 9.81 * 5.0)
+		if soft_stop:
+			# coming down onto legs that will bottom out (off a slide, a drop onto planted paws): they
+			# brake the body over the room that's left instead of hitting the end stop, and no leg
+			# shoves a body from falling to rising in one frame (that was the slide landing's x2.3 pop):
+			# braking a fall up to ~8 g, then lifting a sunk body back up at no more than ~3 g
+			if v < 0.0 and sup > 0.2:
+				var room := y - maxf(ymin_hard - 0.012, glo)
+				if room < 0.1:
+					a = maxf(a, minf(v * v / (2.0 * maxf(room, 0.004)), 9.81 * 8.0))
+			a = minf(a, 9.81 * (8.0 if v < 0.0 else 3.0))
 		v += a * sdt
 		y += v * sdt
-		if y < ymin_hard - 0.012:
-			y = ymin_hard - 0.012   # bottomed out (a hard landing): belly nearly on the paws
+		var y_end := ymin_hard - 0.012
+		if soft_stop and y < y_end and y > y_end - 0.04:
+			# sunk past the end stop (the paws came down under a body that was already low, off a
+			# slide): climb back out of it at a leg's pace, not in one frame
+			v = maxf(v, minf((y_end - y) * 18.0, 1.1))
+		elif y < y_end:
+			y = y_end if not soft_stop else y_end - 0.04   # bottomed out (a hard landing): belly nearly on the paws
 			v = maxf(v, 0.0)
 		if y < glo:
 			y = glo

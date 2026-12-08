@@ -248,6 +248,13 @@ var _lag := Vector3.ZERO
 var _lag_v := Vector3.ZERO
 var _lag_vc := Vector3.ZERO
 var _lag_base := Vector3.INF
+## a dodge: the body is shoved up to the dart's speed over a few hundredths of a second, and when
+## the capsule sticks the landing dead the body carries on over its planted paws and is braked by
+## the legs (~8.5 g) instead of stopping in one frame (that was the x2.8 dodge pop). false = old
+static var dodge_carry := true
+const DODGE_LAUNCH_ACC := 115.0
+const DODGE_STOP_ACC := 65.0
+var _dodge_soft := 0.0
 var _climb_age := 0.0
 var _pounce_hold := 0.0
 var _vis_prev := Vector3.ZERO
@@ -1954,7 +1961,14 @@ func _lift_tick(dt: float) -> void:
 	var hb := global_position + _soft_off
 	hb.y = 0.0
 	# (a pounce promises where each paw comes down: the body flies and lands exactly with the capsule)
-	_pounce_hold = 0.3 if (pounce_air or dash.state == CatDash.AIR) else maxf(_pounce_hold - dt, 0.0)
+	var dash_air: bool = dash.state == CatDash.AIR
+	if dodge_carry:
+		# (the dodge's flight keeps its body inertia: paws go to their traced spots in the world,
+		# the body may trail / overrun them by a few cm)
+		_pounce_hold = 0.3 if pounce_air else maxf(_pounce_hold - dt, 0.0)
+		_dodge_soft = 0.35 if dash_air else maxf(_dodge_soft - dt, 0.0)
+	else:
+		_pounce_hold = 0.3 if (pounce_air or dash_air) else maxf(_pounce_hold - dt, 0.0)
 	var h_off: bool = busy or _pounce_hold > 0.0 or not _lag_base.is_finite() or hb.distance_to(_lag_base) > 0.25
 	var hvc := Vector3.ZERO if h_off else (hb - _lag_base) / dt
 	if h_off and wallrun.posing() and _lag_base.is_finite() and hb.distance_to(_lag_base) < 0.25:
@@ -1970,6 +1984,8 @@ func _lift_tick(dt: float) -> void:
 		var lmax := 0.08 if grab else LAG_MAX
 		if grab:
 			dvh = dvh.limit_length(maxf(LAG_ACC, hrel.length_squared() / (2.0 * maxf(lmax - _lag.length() - 0.01, 0.01))) * dt)
+		elif _dodge_soft > 0.0 and not is_on_wall():
+			dvh = dvh.limit_length((DODGE_LAUNCH_ACC if hvc.length() > _lag_vc.length() - 1.0 else DODGE_STOP_ACC) * dt)
 		elif hvc.length() > _lag_vc.length() - 1.0:
 			dvh = dvh.limit_length(LAG_ACC * dt)
 		_lag_v += dvh
