@@ -1710,6 +1710,7 @@ func _post(dt: float, _inp: Dictionary) -> void:
 	rig.dodge_land = dland
 	rig.crouch = move_toward(rig.crouch, crouch_t, (16.0 if dland > 0.0 else 10.0) * dt) if soft_air else crouch_t
 	rig.charge = charge
+	rig.set_meta("aim_w", 1.0 if (_aim_root and _aim_root.visible and is_on_floor()) else 0.0)   # sizing up an aimed leap (cat_soma measure)
 	rig.look_pitch = pitch * 0.6 * (1.0 - maxf(w_face, w_slide))
 	# head camera: looking down past ~15 deg the cat curls its neck to look at its own paws
 	var tuck := smoothstep(-0.25, -1.25, pitch) if (head_cam and view_mode == 0) else 0.0

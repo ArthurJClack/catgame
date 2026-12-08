@@ -101,7 +101,50 @@ var _fight_on := false
 var hisses := 0            # tests
 
 # timed acts: how long each one runs
-const ACT_DUR := {"sniff": 1.5, "tilt": 1.4, "yawn": 2.1, "shake": 1.05, "blink": 1.3, "pawshake": 0.75, "stretch": 2.6, "hiss": 1.15}
+## behaviours (cat_soma.gd): sizing up a jump (head bobbing for range), kneading before lying
+## down, slinking off low after a fright. false = off (before / after)
+static var behave := true
+## loose skin slides over the body (it lags the skeleton under acceleration and landings, the
+## scruff most) and the coat ripples: a wave runs back along the fur with each stride and
+## shivers through it on impacts and shakes. false = off (before / after)
+static var skin_slide := true
+var skin := Vector3.ZERO        # read only: skin offset over the skeleton (rig space, m)
+var _skin_v := Vector3.ZERO
+var _skin_parts: Array = []     # [mesh, rest position, share of the slide, kind] ("rest" = static child)
+var _fur_mat: ShaderMaterial
+var _rip := 0.0
+var _rip_ph := 0.0
+var _rip_kick := 0.0
+const RIPPLE_SHADER := """
+shader_type spatial;
+// low poly fur coat: vertex colours as before, plus a ripple pushed out from the part's long
+// axis (so shared corners move together: no cracks between the flat faces)
+uniform float amp = 0.0;
+uniform float phase = 0.0;
+uniform float rough = 0.85;
+void vertex() {
+	vec2 r = VERTEX.xy;
+	float l = length(r);
+	vec3 dir = l > 1e-4 ? vec3(r / l, 0.0) : vec3(0.0, 1.0, 0.0);
+	float w = 0.6 * sin(VERTEX.z * 13.0 - phase) + 0.4 * sin(VERTEX.z * 7.0 + VERTEX.x * 9.0 - phase * 1.37);
+	// mostly the top and sides (the back and flanks), not the belly
+	VERTEX += dir * amp * w * smoothstep(-0.45, 0.1, VERTEX.y);
+}
+void fragment() {
+	ALBEDO = COLOR.rgb;
+	ROUGHNESS = rough;
+}
+"""
+var measure := 0.0       # 0..1 sizing up a jump / a target: head bobs, weight rocks back
+var slink := 0.0         # 0..1 slinking low after a fright
+var slink_crouch := 0.0  # what the rig adds to its crouch for it
+var knead_claws := 0.0   # claws out on the push of a knead
+var _measure_t := 0.0
+var _eye_t := 0.0
+var _eye_cool := 0.0
+var _slink_t := 9.0
+var _kneaded := false
+const ACT_DUR := {"sniff": 1.5, "tilt": 1.4, "yawn": 2.1, "shake": 1.05, "blink": 1.3, "pawshake": 0.75, "stretch": 2.6, "hiss": 1.15, "knead": 5.5}
 
 
 func setup(r: CatRig) -> void:
@@ -134,6 +177,37 @@ func setup(r: CatRig) -> void:
 		fangs.append(fg)
 	_next_act = randf_range(2.5, 6.0)
 	_sit_at = randf_range(7.0, 12.0)
+	_setup_skin()
+
+
+## the torso's fur covered blocks: which slide with the skin, and the ripple coat on them
+func _setup_skin() -> void:
+	if not skin_slide:
+		return
+	var sh := Shader.new()
+	sh.code = RIPPLE_SHADER
+	_fur_mat = ShaderMaterial.new()
+	_fur_mat.shader = sh
+	for holder in [rig.chest, rig.pelvis, rig.neck]:
+		for c in (holder as Node3D).get_children():
+			if c is MeshInstance3D and c.has_meta("tag"):
+				var tg: String = c.get_meta("tag")
+				var share: float = {"chest": 0.7, "bib": 0.5, "neck": 1.0, "pelvis": 0.35, "haunch": 0.25}.get(tg, 0.0)
+				if share > 0.0:
+					_skin_parts.append([c, (c as Node3D).position, share, "rest"])
+					_coat(c)
+	for k in rig.spine.size():
+		_skin_parts.append([rig.spine[k], Vector3.ZERO, lerpf(0.65, 0.45, k / 2.0), "spine"])
+		_coat(rig.spine[k])
+	for i in 2:
+		# the skin over the blades rolls over them as they swing (set each frame by the rig)
+		_skin_parts.append([rig.legs[i].shoulder, Vector3.ZERO, 0.8, "live"])
+
+
+func _coat(mi: MeshInstance3D) -> void:
+	# only the plain vertex coloured coat (the shader styles keep their own)
+	if mi.material_override is StandardMaterial3D and (mi.material_override as StandardMaterial3D).vertex_color_use_as_albedo:
+		mi.material_override = _fur_mat
 
 
 # ------------------------------------------------------------------ acts
@@ -186,6 +260,8 @@ func scare(amount := 1.0) -> void:
 		return
 	startle = clampf(amount, 0.0, 1.0)
 	_st_age = 0.0
+	if amount > 0.45:
+		_slink_t = 0.0
 	if _rest and amount > 0.5:
 		_rest = false
 		_loafed = false
@@ -199,6 +275,53 @@ func heard(pos: Vector3, loud: float) -> void:
 	var d: float = pos.distance_to(rig.global_position)
 	if loud >= 0.8 and d < 3.5 and rig.speed_s < 1.5:
 		scare(clampf(loud * (1.0 - d / 5.0), 0.0, 1.0))
+
+
+## sizing up a jump, slinking. measure: the player charging a leap / aiming one, or the cat
+## standing looking up at a ledge in reach for a moment (it bobs its head to get the range off
+## the parallax, rocks back onto its hind legs, then either goes or gives up after a few s)
+func _behave_pre(dt: float, grounded: bool, busy: bool, spd: float) -> void:
+	_eye_cool = maxf(_eye_cool - dt, 0.0)
+	var aim: float = maxf(rig.charge, float(rig.get_meta("aim_w", 0.0)))
+	var eyeing := 0.0
+	if grounded and spd < 0.15 and rig.look_pitch > 0.18 and not busy and _eye_cool <= 0.0 and not _rest:
+		_eye_t += dt
+		if _eye_t > 0.5 and _ledge_ahead():
+			eyeing = 1.0
+		if _eye_t > 4.5:
+			_eye_t = 0.0
+			_eye_cool = 6.0     # gave up on it
+	else:
+		_eye_t = 0.0
+	var mw := maxf(aim, eyeing)
+	measure = LowPoly.damp(measure, mw if grounded else 0.0, 6.0 if mw > measure else 10.0, dt)
+	_measure_t += dt * (1.0 if measure > 0.01 else 0.0)
+	# slink: some seconds after a real fright the cat moves off low and flat, ears back, tail down
+	_slink_t += dt
+	var sl := (1.0 - smoothstep(4.0, 7.0, _slink_t)) * smoothstep(0.0, 0.4, _slink_t)
+	slink = LowPoly.damp(slink, sl if grounded else 0.0, 5.0, dt)
+	slink_crouch = slink * 0.75 * smoothstep(0.05, 0.4, spd + 0.3 * slink)
+
+
+## a top 0.3-1.8 m up within ~2 m straight ahead (what a cat would jump onto)
+func _ledge_ahead() -> bool:
+	if not rig.is_inside_tree():
+		return false
+	var space := rig.get_world_3d().direct_space_state
+	if space == null:
+		return false
+	var gb: Basis = rig.global_transform.basis.orthonormalized()
+	var o: Vector3 = rig.global_position
+	for dist in [0.6, 1.1, 1.7]:
+		var top: Vector3 = o - gb.z * float(dist) + Vector3.UP * 2.0
+		var q := PhysicsRayQueryParameters3D.create(top, top + Vector3.DOWN * 1.9)
+		q.exclude = rig.gait.exclude
+		var hit := space.intersect_ray(q)
+		if not hit.is_empty():
+			var h: float = (hit.position as Vector3).y - o.y
+			if h > 0.3 and h < 1.8 and (hit.normal as Vector3).y > 0.8:
+				return true
+	return false
 
 
 func _env(a: float, b: float) -> float:
@@ -225,6 +348,8 @@ func pre(dt: float) -> void:
 	var work := smoothstep(2.4, 9.0, spd) * 0.11 + rig.climb * 0.05
 	exertion = clampf(exertion + (work - 0.04 * (1.0 - smoothstep(0.5, 3.0, spd))) * dt, 0.0, 1.0)
 
+	if behave:
+		_behave_pre(dt, grounded, busy, spd)
 	# ---- startle
 	_st_age += dt
 	startle = maxf(startle - dt * 0.38, 0.0)
@@ -282,6 +407,19 @@ func pre(dt: float) -> void:
 			wet[i] = maxf(wet[i] - dt * 1.2, 0.0)
 		paw_off[i] = off
 
+	# ---- kneading: the fore paws tread in turn (~1.4 hz), pushing down with the toes spread and
+	# the claws out, the weight rocking onto each; eyes half shut (purring)
+	knead_claws = 0.0
+	if _on("knead"):
+		var e3 := _env(0.1, 0.12)
+		var kph := _act_t * TAU * 1.4
+		for i in 2:
+			var side := -1.0 if i == 0 else 1.0
+			var up := maxf(sin(kph + i * PI), 0.0)
+			paw_off[i] += Vector3(side * 0.004, 0.022 * up, -0.012 * up) * e3
+		knead_claws = smoothstep(0.6, 1.0, absf(cos(kph))) * e3
+		roll_c += 0.03 * sin(kph) * e3
+		dip -= 0.008 * e3
 	# ---- body shake: starts at the head and runs down the spine to the tail
 	roll_c = 0.0
 	roll_p = 0.0
@@ -300,6 +438,11 @@ func pre(dt: float) -> void:
 	dip += stop.dip
 	pitch = stop.pitch
 	zoff = stop.zoff
+	if behave and measure > 0.01:
+		# weight rocked back onto the hind legs, nose up toward the spot
+		zoff += 0.014 * measure
+		pitch += 0.05 * measure
+		dip -= 0.01 * measure
 	roll_c += stop.roll
 	for i in 4:
 		paw_off[i] += stop.paw[i]
@@ -351,7 +494,13 @@ func pre(dt: float) -> void:
 		_next_act = randf_range(1.5, 3.0)
 		return
 	if _rest and not _loafed and _rest_t > 38.0:
+		# (a cat treads its bed a few times before it lies down on it)
+		if behave and not _kneaded:
+			_kneaded = true
+			act("knead")
+			return
 		act("loaf")
+		_kneaded = false
 		return
 	_next_act -= dt
 	if _next_act > 0.0 or still_t < 1.2:
@@ -384,6 +533,41 @@ func pre(dt: float) -> void:
 			act("stretch")
 		else:
 			act("shake")
+
+
+## skin over the skeleton: a loose, slow spring (~4 hz) driven by how the body is thrown about.
+## coat ripple: a travelling wave with the stride, kicked by impacts, shakes and the skin's own speed
+func _skin_tick(dt: float, ay: float, ax: float) -> void:
+	var az := clampf(-float(rig._acc.z), -40.0, 40.0)
+	var drive := Vector3(-rig._lat_acc() * 0.5 - ax * 0.1, -ay * 0.35, az * 0.6) * 0.001
+	_skin_v += (drive * 600.0 - skin * 650.0 - _skin_v * 16.0) * dt
+	skin += _skin_v * dt
+	skin = skin.limit_length(0.009)
+	for sp in _skin_parts:
+		var mi: Node3D = sp[0]
+		if not is_instance_valid(mi):
+			continue
+		var off: Vector3 = skin * float(sp[2])
+		match String(sp[3]):
+			"rest":
+				# (the part's parent turns with the body: the offset is in rig space)
+				var par: Node3D = mi.get_parent()
+				var pb: Basis = (rig.global_transform.basis.orthonormalized().inverse() * par.global_transform.basis.orthonormalized()).inverse()
+				mi.position = (sp[1] as Vector3) + pb * off
+			_:
+				mi.position += off
+	# ripple
+	var spd: float = rig.speed_s
+	var stride := smoothstep(0.3, 2.5, spd) * 0.02 + rig.gait.gallop * 0.025
+	_rip_kick = maxf(_rip_kick - dt * 1.6, 0.0)
+	_rip_kick = maxf(_rip_kick, clampf(absf(ay) / 120.0, 0.0, 1.0))
+	var shake := 1.0 if _on("shake") else 0.0
+	var want := stride + _rip_kick * 0.05 + shake * 0.06 + clampf(_skin_v.length() * 0.4, 0.0, 0.02) + _puff * 0.02
+	_rip = LowPoly.damp(_rip, want, 10.0, dt)
+	_rip_ph += dt * (4.0 + 9.0 * spd + 40.0 * shake + 20.0 * _rip_kick)
+	if _fur_mat:
+		_fur_mat.set_shader_parameter("amp", _rip)
+		_fur_mat.set_shader_parameter("phase", _rip_ph)
 
 
 ## 0..1 how far into a hiss the face is (mouth open, ears back)
@@ -473,6 +657,9 @@ func post(dt: float) -> void:
 		var hang := 1.0 - jg * 1.2 - rig._sit_h * 0.35 - rig._loaf_s * 0.5
 		pouch.transform = Transform3D(rb * Basis.from_scale(_pouch_s * Vector3(1.0, hang, 1.0)), hinge - rb.y * (_pouch_s.y * 0.5 * hang))
 
+	if skin_slide and not _skin_parts.is_empty():
+		_skin_tick(dt, ay, ax)
+
 	# ---------- head: how it is turning (drives whiskers + ear tips) ----------
 	var hq: Quaternion = rig.head.global_transform.basis.orthonormalized().get_rotation_quaternion()
 	if not _hq_init:
@@ -519,6 +706,18 @@ func post(dt: float) -> void:
 	var fl := smoothstep(0.0, 0.05, _st_age) * exp(-_st_age * 3.0) * startle_gain()
 	np_ += 0.22 * fl
 	hp -= 0.12 * fl
+	if behave and measure > 0.01:
+		# ranging: the head bobs up and down (~2.6 hz) and sways a little side to side, the eyes
+		# staying on the spot (the head counter-pitches): motion parallax gives the distance
+		var mph := _measure_t * TAU * 2.6
+		np_ += 0.11 * sin(mph) * measure
+		hp -= 0.09 * sin(mph) * measure
+		hy += 0.05 * sin(_measure_t * TAU * 0.7) * measure
+	if behave and slink > 0.01:
+		# slinking: head low and level, stretched forward
+		np_ -= 0.12 * slink
+		hp += 0.08 * slink
+
 	np_ += stop.neck_p
 	hp += stop.head_p
 	hy += stop.head_y
@@ -548,7 +747,7 @@ func post(dt: float) -> void:
 
 	# ---------- ears ----------
 	# flat and out to the side when scared or mid yawn; the tips flop on impacts and shakes
-	var flat := maxf(maxf(smoothstep(0.2, 0.7, startle), gape * 0.7), shake_h * 0.5)
+	var flat := maxf(maxf(smoothstep(0.2, 0.7, startle), gape * 0.7), maxf(shake_h * 0.5, slink * 0.8))
 	var sat: float = rig._sit_s * (1.0 - rig._loaf_s * 0.6)
 	for i in rig.ears.size():
 		var side := -1.0 if i == 0 else 1.0
@@ -606,7 +805,8 @@ func post(dt: float) -> void:
 	var sb := 0.0
 	if _on("blink"):
 		sb = _env(0.35, 0.35)
-	_blink = LowPoly.damp(_blink, maxf(sb, maxf(gape, shake_h)), 14.0, dt)
+	var kn_eye := 0.6 * _env(0.1, 0.12) if _on("knead") else 0.0
+	_blink = LowPoly.damp(_blink, maxf(maxf(sb, kn_eye), maxf(gape, shake_h)), 14.0, dt)
 	var squint := smoothstep(0.75, 1.0, exertion) * 0.2 + hs * 0.35
 	var wide := 1.0 + 0.22 * smoothstep(0.2, 0.6, startle) * (1.0 - _blink)
 	for i in rig.eyes.size():
