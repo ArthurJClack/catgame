@@ -166,6 +166,28 @@ static var phys := true
 static var soft_fold := true
 ## pose changes in the air and at landings are eased, never switched in one frame
 static var soft_pose := true
+## real cat joint ranges (anatlab --anattest): the thigh stops ~8 cm of knee drop short of level
+## (goslow 73: hip swings ~40-50 deg, not 130), the blade gives most of the forelimb's reach
+## (boczek-funcke 96, fischer 02). false = the old posture (before / after)
+static var real_joints := true
+## shoulder blades float: no collar bone ties them on, so the blade top glides fore and aft along
+## the ribs with the leg and its fulcrum rides up at mid stance, down at mid swing (boczek-funcke 96)
+static var blade_float := true
+## the tail is a working balance organ: body roll is a small physical system (legs restore it,
+## a narrow top tips it over) and the tail swings to the falling side, its reaction rolling the
+## body back (walker et al. 98: the tail moves against the beam). false = the old cosmetic tail
+static var tail_balance := true
+var bal_roll := 0.0          # read only: body roll off the paws (rad, + = rolling to its left)
+var _bal_rv := 0.0
+var tail_sw := 0.0           # read only: tail's balancing swing (rad, + = tip to the right)
+var _tail_swv := 0.0
+var _tail_swa := 0.0
+var _bal_kick := 0.0         # roll rate kick from outside (bumps, a beam shoved, tests)
+var _pitch_prev := 0.0
+var _pitch_rate := 0.0
+## a shove that rolls the body (rad/s), e.g. the perch being bumped
+func bal_kick(rate: float) -> void:
+	_bal_kick += rate
 var _dive := 0.0
 var _vy_s := 0.0   # vertical speed as the pose sees it: eased, so a landing doesn't switch the pose
 ## set by the controller: how far the root is off the capsule because of the body's own
@@ -1352,7 +1374,12 @@ func animate(dt: float) -> void:
 	var ext := 0.0
 	if use_planting:
 		ext = ((((fl[2] as Vector3).z + (fl[3] as Vector3).z) - ((fl[0] as Vector3).z + (fl[1] as Vector3).z)) - (((homes[2] as Vector3).z + (homes[3] as Vector3).z) - ((homes[0] as Vector3).z + (homes[1] as Vector3).z))) * 0.5 / span
-	_flex_s = LowPoly.damp(_flex_s, clampf(ext * 1.15, -0.42, 0.3) * (0.25 + 0.75 * gait.gallop) * move_amt * plantw, 24.0, dt)
+	# (real_joints: the bend is a gallop thing, walks and trots bend sideways instead (schilling 06),
+	# and a cat's gallop flexes ~50-60 deg chest to hips, not 75)
+	var fx_lo := -0.33 if real_joints else -0.42
+	var fx_hi := 0.25 if real_joints else 0.3
+	var fx_w := (0.1 + 0.9 * gait.gallop) if real_joints else (0.25 + 0.75 * gait.gallop)
+	_flex_s = LowPoly.damp(_flex_s, clampf(ext * 1.15, fx_lo, fx_hi) * fx_w * move_amt * plantw, 24.0, dt)
 	var flex := _flex_s + wb * 0.32 * sin(p2 + 1.2) * (1.0 - _air_w) * move_amt
 	var gal_bob := wg * 0.012 * sin(p2 + 0.7) * move_amt + wb * 0.012 * sin(p2) * move_amt
 	# in the air: stretched right out off the push, gathered on the way down
@@ -1382,7 +1409,7 @@ func animate(dt: float) -> void:
 	pivot.rotation.y = yaw_off
 	# lean into turns at speed
 	_lean = LowPoly.damp(_lean, clampf(_yaw_rate * speed_s * 0.02, -0.28, 0.28) * (1.0 - _air_w) * nc, 6.0, dt)
-	pivot.rotation.z = _lean + _tum_p
+	pivot.rotation.z = _lean + _tum_p + bal_roll
 	# (threat pose: the back humped right up, the halloween cat)
 	var fa_arch: float = fight_anim.arch
 	chest.rotation.x = flex + air_flex - arch * 0.5 - sit_h * 0.14 - fa_arch
@@ -2383,6 +2410,14 @@ func _swing_floor(i: int) -> float:
 	return gait.floor_y[i] - global_position.y + 0.012
 
 
+## _swing_floor, or (no floor read for this swing) just over the ground the paw left
+func _swing_low(i: int) -> float:
+	var f := _swing_floor(i)
+	if f == -INF and gait.mode[i] == CatGait.SWING:
+		return gait.ground_y(i) - global_position.y + 0.012
+	return f
+
+
 func _solve_leg(i: int, foot: Vector3, side: float, prot: float, heel: float, load: float) -> void:
 	var leg: Dictionary = legs[i]
 	var rel := global_transform.basis.orthonormalized().inverse()
@@ -2410,10 +2445,16 @@ func _solve_leg(i: int, foot: Vector3, side: float, prot: float, heel: float, lo
 		var wrist_t := knuckle + R * Vector3(0, F_PA * cos(pa), F_PA * sin(pa))
 		var reach := (cb.inverse() * (wrist_t - top))
 		var limb_a := atan2(-reach.z, maxf(-reach.y, 0.02))
-		_scap[i] = clampf(limb_a * 0.6, -0.5, 0.55)
+		_scap[i] = clampf(limb_a * 0.85, -0.62, 0.66) if real_joints else clampf(limb_a * 0.6, -0.5, 0.55)
 		var sb := Basis(Vector3.RIGHT, _scap[i])
 		# stalking low the blades work like pistons: the one over the loaded paw pokes right up
 		var rise := load * (0.012 + 0.02 * crouch) + crouch * 0.008
+		if blade_float and climb < 0.3 and clamber < 0.3:
+			# the fulcrum rides up over the loaded leg (the chest hangs in its muscle sling) and drops
+			# as the leg swings; the blade top glides along the ribs with the leg (forward on the reach)
+			var swing_d := sin(PI * clampf(float(gait.sw_t[i]), 0.0, 1.0)) if gait.mode[i] == CatGait.SWING else 0.0
+			rise += load * 0.006 * gait.moving - swing_d * 0.007 * gait.moving
+			top += cb * Vector3(0, 0, -clampf(limb_a, -0.7, 0.7) * 0.016 * (1.0 - crouch * 0.5))
 		top += cb * Vector3(0, rise, 0)
 		var sh := top + cb * (sb * rest)
 		var hint := Vector3(0, -0.2 - rear * 0.9 - clamber * 0.6, 1.0)
@@ -2459,15 +2500,41 @@ func _solve_leg(i: int, foot: Vector3, side: float, prot: float, heel: float, lo
 			# the thigh swings forward to about level, no further (the knee stays beside the
 			# belly): past that the whole lower leg comes down instead
 			# (the foot lays flatter first, which lowers the hock without moving the paw)
+			# (real_joints, swinging legs only: blended in over the first quarter of the swing so the
+			# paw doesn't drop the frame it lifts; a planted leg keeps the old rule or it can't reach)
+			var cap_w := smoothstep(0.0, 0.3, float(gait.sw_t[i])) * (1.0 - gait.gallop) if (real_joints and gait.mode[i] == CatGait.SWING) else 0.0
+			var knee_cap := hip.y + lerpf(0.036, -0.08, cap_w)
+			if real_joints and gait.mode[i] == CatGait.PLANTED and gait.gallop < 0.99:
+				# planted: the foot lies flatter (hock lower) instead of the knee riding up level with
+				# the hip at touch down. continuous in the knee height (no steps = no pops), and never
+				# so flat the leg can't reach its hock (the paw would leave its print)
+				var kn0: Vector3 = LowPoly.ik2(hip, hock_t, H_TH, H_SH, Vector3(0, 0.1, -1.0))[0]
+				var over_k := kn0.y - (hip.y - 0.08)
+				if over_k > 0.0:
+					var yaw_b := Basis(Vector3.UP, float(_paw_yaw[i]) * 0.5)
+					var th_lo := maxf(theta - over_k * 7.0 * (1.0 - gait.gallop) * smoothstep(0.15, 0.18, hip.y - foot.y), 0.3)
+					var reach_max := (H_TH + H_SH) * 0.965
+					if (foot + yaw_b * Vector3(0, H_MT * sin(th_lo), H_MT * cos(th_lo)) - hip).length() > reach_max:
+						var a_ok := theta
+						var b_bad := th_lo
+						for _b in 5:
+							var mid := (a_ok + b_bad) * 0.5
+							if (foot + yaw_b * Vector3(0, H_MT * sin(mid), H_MT * cos(mid)) - hip).length() > reach_max:
+								b_bad = mid
+							else:
+								a_ok = mid
+						th_lo = a_ok
+					theta = minf(theta, th_lo)
+					hock_t = foot + yaw_b * Vector3(0, H_MT * sin(theta), H_MT * cos(theta))
 			for _it in 5:
 				var kn: Vector3 = LowPoly.ik2(hip, hock_t, H_TH, H_SH, Vector3(0, 0.1, -1.0))[0]
-				var up_k := kn.y - minf(hip.y + 0.036, back_y)
+				var up_k := kn.y - minf(knee_cap, back_y)
 				if up_k <= 0.0:
 					break
 				if theta > 0.3:
 					theta = maxf(theta - 0.25, 0.3)
-				elif gait.mode[i] != CatGait.PLANTED and foot.y > _swing_floor(i) + 0.001:
-					foot.y = maxf(foot.y - up_k * 1.3, _swing_floor(i))
+				elif gait.mode[i] != CatGait.PLANTED and foot.y > _swing_low(i) + 0.001:
+					foot.y = maxf(foot.y - up_k * 1.3, _swing_low(i))
 				else:
 					break
 				hock_t = foot + Basis(Vector3.UP, float(_paw_yaw[i]) * 0.5) * Vector3(0, H_MT * sin(theta), H_MT * cos(theta))
@@ -2491,6 +2558,56 @@ func _solve_leg(i: int, foot: Vector3, side: float, prot: float, heel: float, lo
 		leg.shoulder.transform = Transform3D(pb * Basis.from_scale(sc), hip + pb * Vector3(0, 0.02, -0.01))
 		leg.paw.position = foot_a + R * Vector3(0, 0.008, -0.014)
 		leg.paw.basis = R
+
+
+## body roll + the tail's balancing swing. roll: legs restore it (much less on a narrow top,
+## where gravity tips it on over), the support's sideways acceleration throws it. tail: a fast
+## controller swings it toward the side the body falls to; the reaction of that swing (the tail
+## base pushing the hips the other way) is what rolls the body back up
+## sideways acceleration of the body (rig space, + = to its right). _acc is the change of the
+## velocity as the turning rig sees it, which misses the centripetal part of a turn
+func _lat_acc() -> float:
+	return clampf(_acc.x - _yaw_rate * speed_s * (1.0 - _air_w), -30.0, 30.0)
+
+
+func _balance_tick(dt: float, nc: float) -> void:
+	var pr := pivot.rotation.x
+	_pitch_rate = lerpf(_pitch_rate, clampf((pr - _pitch_prev) / maxf(dt, 1e-4), -20.0, 20.0), 1.0 - exp(-12.0 * dt))
+	_pitch_prev = pr
+	var on := on_floor and climb < 0.1 and clamber < 0.1 and _air_w < 0.5 and slide < 0.1
+	var narrow := _bal_s
+	var n := 4
+	var h := dt / n
+	for _k in n:
+		# throw from the support accelerating sideways (it moves under the body), shoves from outside
+		var tau := (_lat_acc() * 0.9 if on else 0.0)
+		if on:
+			# legs: a cat on four spread paws is stiff in roll; paws in line on a beam it isn't, and the
+			# weight over a 5 cm top topples on (g / h ~ 45 /s^2 for a 20 cm high centre of mass)
+			tau += -lerpf(260.0, 60.0, narrow) * bal_roll - lerpf(32.0, 2.5, narrow) * _bal_rv + narrow * 45.0 * bal_roll
+		else:
+			tau += -40.0 * bal_roll - 8.0 * _bal_rv
+		if tail_balance:
+			# swing toward the falling side (body rolling to its left = + roll = tip goes left, -),
+			# and keep sweeping while it is still off balance: the sweep's reaction is what rights it
+			# (a tail that only mirrors the roll would just add inertia, no damping)
+			var want_v := clampf(-(9.0 * bal_roll + 0.5 * _bal_rv), -6.0, 6.0) * nc - tail_sw * 2.2 * clampf(1.0 - absf(bal_roll) / 0.06, 0.0, 1.0)
+			var acc_t := clampf((want_v - _tail_swv) * 40.0, -90.0, 90.0)
+			if (tail_sw >= 1.05 and acc_t > 0.0) or (tail_sw <= -1.05 and acc_t < 0.0):
+				acc_t = -_tail_swv * 40.0
+			_tail_swv += acc_t * h
+			tail_sw = clampf(tail_sw + _tail_swv * h, -1.1, 1.1)
+			# reaction: the tail's angular acceleration about its base rolls the body the other way
+			tau += acc_t * 0.5 * (0.3 + 0.7 * narrow) * nc
+		else:
+			tail_sw = move_toward(tail_sw, 0.0, h * 3.0)
+			_tail_swv = 0.0
+		_bal_rv += tau * h + _bal_kick
+		_bal_kick = 0.0
+		_bal_rv = clampf(_bal_rv, -8.0, 8.0)
+		bal_roll = clampf(bal_roll + _bal_rv * h, -0.45, 0.45)
+	if not on and climb > 0.1:
+		bal_roll = move_toward(bal_roll, 0.0, dt * 2.0)
 
 
 func _update_tail(dt: float, ww: float, wt: float, wg: float, move_amt: float) -> void:
@@ -2554,8 +2671,22 @@ func _update_tail(dt: float, ww: float, wt: float, wg: float, move_amt: float) -
 	var f_yaw := clampf(-_acc.x * 0.025 - _yaw_rate * 0.14 * (1.0 + wg * 0.8), -1.0, 1.0)
 	# balance: the tail goes the other way from wherever the body is being thrown, whirls
 	# against a righting twist, and on a narrow perch works side to side as a balance pole
-	f_yaw += clampf(-_iner_v.x * 1.6, -0.35, 0.35) - clampf((_tum_c + _tum_p) * 0.5, -1.0, 1.0)
-	f_yaw += _bal_s * (clampf(-_cx * 22.0, -0.4, 0.4) + 0.22 * sin(_t * 5.3) * sin(_t * 1.7))
+	_balance_tick(dt, nc)
+	if tail_balance:
+		# (the old heuristic swung the tail INTO a turn with the yaw rate: a trailing tail lags out
+		# of it, and a balancing one goes to the side the body is being thrown toward)
+		f_yaw = clampf(-_lat_acc() * 0.022 + _yaw_rate * 0.06 * (1.0 + wg * 0.8), -0.7, 0.7) * nc
+		f_yaw += tail_sw - clampf((_tum_c + _tum_p) * 0.5, -1.0, 1.0)
+		# a jump: the tail swings against the body's spin (yaw) and its pitching (keeps the
+		# angular momentum the legs gave it off the body: it's how cats steer and level out in the air)
+		if _air_w > 0.0 and climb < 0.1:
+			f_yaw += clampf(_yaw_rate * 0.22, -0.8, 0.8) * _air_w
+			f_pitch += clampf(_pitch_rate * 0.12, -0.6, 0.6) * _air_w
+		# on a narrow top the pole also keeps working in small searching sways
+		f_yaw += _bal_s * 0.08 * sin(_t * 5.3) * sin(_t * 1.7)
+	else:
+		f_yaw += clampf(-_iner_v.x * 1.6, -0.35, 0.35) - clampf((_tum_c + _tum_p) * 0.5, -1.0, 1.0)
+		f_yaw += _bal_s * (clampf(-_cx * 22.0, -0.4, 0.4) + 0.22 * sin(_t * 5.3) * sin(_t * 1.7))
 	# on a wall it's the counterweight: swings out against the hips as they sway off the grips
 	f_yaw += clampf(-_hang_p.x * 28.0 - _hang_pv.x * 1.5, -0.6, 0.6) * climb
 	f_yaw = clampf(f_yaw, -1.2, 1.2)
