@@ -36,6 +36,8 @@ func _ready() -> void:
 	CatVR.boot(get_tree())
 
 
+var _tune_due := false
+
 func _on_node_added(n: Node) -> void:
 	if n is BaseButton:
 		# menu clicks everywhere (pause menu, title, lobby)
@@ -49,6 +51,14 @@ func _on_node_added(n: Node) -> void:
 	if n is WorldEnvironment or n is DirectionalLight3D or n is Camera3D \
 			or n is AudioStreamPlayer or n is AudioStreamPlayer2D or n is AudioStreamPlayer3D:
 		GameSettings.apply_node.call_deferred(n)
+	if n is WorldEnvironment and not _tune_due:
+		# a level is being built: once it has settled, its small loose props stop casting
+		# shadows / drawing from far away (perf_kit.gd)
+		_tune_due = true
+		get_tree().create_timer(0.4).timeout.connect(func():
+			_tune_due = false
+			if get_tree().current_scene:
+				PerfKit.tune_level(get_tree().current_scene, 0.03))
 
 
 func _process(_dt: float) -> void:

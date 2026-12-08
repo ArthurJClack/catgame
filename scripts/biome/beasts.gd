@@ -57,6 +57,7 @@ func _ready() -> void:
 			stack.append(c)
 		if nd is GeometryInstance3D:
 			(nd as GeometryInstance3D).visibility_range_end = far
+	PerfKit.trim(self, 0.0, 0.03)
 	match kind:
 		"snake":
 			_set_state("coil", rng.randf_range(2.0, 5.0))

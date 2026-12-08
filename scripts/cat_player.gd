@@ -537,6 +537,7 @@ func _ready() -> void:
 	rig.fur_dark = fur_dark
 	rig.pattern = pattern
 	rig.style = style
+	rig.lod_ok = spar_dummy   # the practice cat: posed less often when far off (perf_kit.gd)
 	add_child(rig)
 	_apply_rig_view()
 	dust = PawDust.new()

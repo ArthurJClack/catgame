@@ -121,6 +121,9 @@ static func build(root: Node3D) -> Dictionary:
 	_rocks(rng)
 	_plants(rng)
 	_fence()
+	# ~1200 separate boxes + rocks -> one mesh per material per 24 m tile (perf_kit.gd)
+	PerfKit.merge(BiomeKit.lv)
+	PerfKit.tune_level(BiomeKit.lv)
 	var sp := BiomeKit.at(SPAWN.x, SPAWN.z)
 	return {
 		"spawn": sp,

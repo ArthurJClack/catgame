@@ -456,6 +456,7 @@ var spine: Array[MeshInstance3D] = [] # loin blocks between the rib cage and the
 
 func _ready() -> void:
 	build()
+	PerfKit.trim(self)   # toes, claws, whiskers, eyes: no shadow of their own (perf_kit.gd)
 
 
 func build() -> void:
@@ -834,7 +835,7 @@ func _build_head() -> void:
 ## hide the visible model but keep its shadow (first person body)
 func set_shadow_only(v: bool) -> void:
 	for c in find_children("*", "MeshInstance3D", true, false):
-		(c as MeshInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY if v else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		_shadow_only(c as MeshInstance3D, v)
 	if not v and _head_hidden:
 		set_head_hidden(true)
 
@@ -848,7 +849,20 @@ func set_head_hidden(v: bool) -> void:
 	_head_hidden = v
 	_head_kids = head.get_child_count()
 	for c in head_parts():
-		c.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY if v else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+		_shadow_only(c, v)
+
+
+## shadow only / drawn as normal for one part. the tiny parts (PerfKit.trim: no shadow) are simply
+## not drawn at all while the rest is shadow only
+func _shadow_only(m: MeshInstance3D, v: bool) -> void:
+	if m.has_meta("tiny"):
+		if v and m.layers != 0:
+			m.set_meta("lay", m.layers)
+			m.layers = 0
+		elif not v and m.layers == 0:
+			m.layers = m.get_meta("lay", 1)
+		return
+	m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY if v else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
 
 
 ## head, neck and the bib under the chin: what a camera in the skull hides
@@ -867,10 +881,25 @@ func head_cam_world() -> Vector3:
 	return head.to_global(Vector3(0, 0.006, -0.03))
 
 
+## a cat that isn't the one being played (farm cats, the practice cat, friends online): posed less
+## often the further it is from the camera (PerfKit.lod_interval). the owner sets it
+var lod_ok := false
+var _lod_acc := 0.0
+var _lod_wait := 0.0
+
+
 func _process(dt: float) -> void:
 	if not _built or dt <= 0.0:
 		return
-	animate(minf(dt, 0.05))
+	if lod_ok:
+		_lod_acc += dt
+		_lod_wait -= dt
+		if _lod_wait > 0.0:
+			return
+		_lod_wait = PerfKit.lod_interval(get_viewport(), global_position)
+		dt = _lod_acc
+		_lod_acc = 0.0
+	animate(minf(dt, 0.07 if lod_ok else 0.05))
 	if _head_hidden and head.get_child_count() != _head_kids:
 		set_head_hidden(true)   # something was hung on the head later (soma's mouth): hide it too
 

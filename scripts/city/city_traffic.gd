@@ -329,6 +329,8 @@ func _step(dt: float) -> void:
 			vehicles.remove_at(i)
 
 
+var _sig_wait := 0.0
+
 func _physics_process(dt: float) -> void:
 	var now := clock()
 	if now - sim_t > 3.0 or now < sim_t - 1.0:
@@ -351,7 +353,11 @@ func _physics_process(dt: float) -> void:
 	var a := clampf((now - sim_t) / DT + 1.0, 0.0, 1.0)
 	for v in vehicles:
 		_place(v, a, dt)
-	_update_signals(now)
+	# (lights + walk signs change on the second: 10 looks a second is plenty, this was 144)
+	_sig_wait -= dt
+	if _sig_wait <= 0.0 or not PerfKit.active():
+		_sig_wait = 0.1
+		_update_signals(now)
 	_cat_check(dt)
 
 
@@ -371,8 +377,11 @@ func _place(v: Dictionary, a: float, dt: float) -> void:
 		var m = node.get_meta("model")
 		for s in m.spins:
 			(s as Node3D).rotation.x -= v.v * dt / 0.31
-		for tm in m._tail_mats:
-			(tm as ShaderMaterial).set_shader_parameter("emission", 2.4 if v.brake else 0.6)
+		if v.get("brake_lit") != v.brake:
+			# (only when the brake lights change: this ran for every car on every physics tick)
+			v["brake_lit"] = v.brake
+			for tm in m._tail_mats:
+				(tm as ShaderMaterial).set_shader_parameter("emission", 2.4 if v.brake else 0.6)
 	var wheels: Array = node.get_meta("wheels", [])
 	for w in wheels:
 		(w as Node3D).rotation.x -= v.v * dt / 0.34
