@@ -932,7 +932,8 @@ func animate(dt: float) -> void:
 		_setup_gait()
 	# what the cat does by itself when left alone (sits down, grooms, stretches) goes in on top
 	# of what the owner asked for, for this frame only
-	var in_pose := [sit, loaf, groom, stretch]
+	var in_pose := [sit, loaf, groom, stretch, crouch]
+	crouch = maxf(crouch, soma.slink_crouch)
 	sit = maxf(sit, soma.auto_sit)
 	loaf = maxf(loaf, soma.auto_loaf)
 	groom = maxf(groom, soma.auto_groom)
@@ -1578,7 +1579,7 @@ func animate(dt: float) -> void:
 	pivot.rotation.z -= lat * 0.11 * _hop_w * _air_w
 	var hs := clampf(spd / 2.5, 0.0, 1.0)
 	var lp := to_local(ledge_world) if clamber > 0.0 else Vector3.ZERO
-	var claws := maxf(maxf(maxf(scramble, maxf(slip_claws, soma.stop.claws)), scratch), maxf(maxf(climb, clamber), slide))
+	var claws := maxf(maxf(maxf(scramble, maxf(slip_claws, maxf(soma.stop.claws, soma.knead_claws))), scratch), maxf(maxf(climb, clamber), slide))
 	claws = maxf(claws, maxf(pin, _air_w * hs * clampf(rise + 0.8, 0.0, 1.0)))
 	claws_out = LowPoly.damp(claws_out, claws, 14.0, dt)
 	var land_l := rinv * land_point
@@ -1826,6 +1827,7 @@ func animate(dt: float) -> void:
 	loaf = in_pose[1]
 	groom = in_pose[2]
 	stretch = in_pose[3]
+	crouch = in_pose[4]
 
 
 ## a planted leg has a fixed length. where the body ended up further from a loaded paw than the
@@ -2665,6 +2667,8 @@ func _update_tail(dt: float, ww: float, wt: float, wg: float, move_amt: float) -
 	var hangp := PackedFloat32Array([-1.05, 0.02, 0.22, 1.7, 0.0])
 	var strp := PackedFloat32Array([0.75, -0.02, 0.04, 1.0, 0.0])
 	var balp := PackedFloat32Array([0.28, -0.012, 0.03, 1.1, 0.0])
+	# slinking off scared: low and close behind, hardly moving
+	var slinkp := PackedFloat32Array([-0.55, 0.02, 0.015, 0.8, 0.0])
 	# fight: threat pose = straight up and hooked over at the top; fight crouch = low and thrashing
 	var threatp := PackedFloat32Array([1.62, -0.105, 0.025, 1.4, 0.0])
 	var lowfp := PackedFloat32Array([-0.2, 0.025, 0.4, 3.3, 0.0])
@@ -2687,6 +2691,7 @@ func _update_tail(dt: float, ww: float, wt: float, wg: float, move_amt: float) -
 		v = lerpf(v, climbp[k], climb)
 		v = lerpf(v, hangp[k], clamber * (1.0 - clamber_pull))
 		v = lerpf(v, balp[k], _bal_s * (1.0 - maxf(sit, loaf)))
+		v = lerpf(v, slinkp[k], soma.slink * (1.0 - maxf(sit, loaf)))
 		target[k] = v
 	for k in 5:
 		_tail_p[k] = LowPoly.damp(_tail_p[k], target[k], 5.0, dt)
@@ -2757,7 +2762,7 @@ func _update_tail(dt: float, ww: float, wt: float, wg: float, move_amt: float) -
 	var qm := move_amt * ww / maxf(ww + wt + wg, 0.001) * (1.0 - maxf(crouch, charge)) * (1.0 - _air_w) * nc
 	var p := to_local(tail_base.global_position)
 	var pb := global_transform.basis.orthonormalized().inverse() * tail_base.global_transform.basis.orthonormalized()
-	var lash := 1.0 + maxf(charge, fight_anim.lowc) * 2.5
+	var lash := 1.0 + maxf(maxf(charge, soma.measure * 0.6), fight_anim.lowc) * 2.5
 	var tail_floor := on_floor and climb < 0.1 and clamber < 0.1 and _air_w < 0.1
 	var floor_y := _hgy + 0.011 * float(S_.tail_r)
 	var curl := 0.0

@@ -29,6 +29,10 @@ var t := 0.0
 var m := {}
 var rows: Array = []
 var csv_path := ""
+var show := false
+var cam: Camera3D
+var caption: Label
+var cam_side := 1.0
 var _tail_was := true
 var results := {}
 var m_beam_tsw := []
@@ -41,6 +45,7 @@ func _ready() -> void:
 	var k := args.find("--csv")
 	if k >= 0:
 		csv_path = args[k + 1]
+	show = "--show" in args
 	k = args.find("--off")
 	if k >= 0:
 		for nm in args[k + 1].split(","):
@@ -58,6 +63,9 @@ func _ready() -> void:
 		"sprint": [4.0, func(_t): return {"move": Vector2(0, 1.0), "pitch": -0.1, "sprint": true}],
 		"beam": [9.0, func(_t): return {"move": Vector2.ZERO, "pitch": -0.1}],
 		"beam_no_tail": [9.0, func(_t): return {"move": Vector2.ZERO, "pitch": -0.1}],
+		"knead": [6.0, func(_t): return {"move": Vector2.ZERO, "pitch": -0.1}],
+		"slink": [5.0, func(_t): return {"move": Vector2(0, 0.5), "pitch": -0.1}],
+		"measure": [5.0, func(_t): return {"move": Vector2.ZERO, "pitch": 0.6}],
 		"zigzag": [5.0, func(tt): return {"move": Vector2(0, 1.0), "pitch": -0.1, "orb": 0.7 * signf(sin(tt * 2.2))}],
 	}
 	var only := []
@@ -68,11 +76,76 @@ func _ready() -> void:
 		if only.is_empty() or n in only:
 			names.append(n)
 	player = CatPlayer.new()
+	k = args.find("--style")
+	player.style = args[k + 1] if k >= 0 else "block"
 	add_child(player)
+	if show:
+		# --show: side camera + caption for films (xvfb, --write-movie)
+		player.set_third_person(true)
+		cam = Camera3D.new()
+		cam.fov = 36.0
+		cam.near = 0.02
+		add_child(cam)
+		cam.make_current()
+		var cl := CanvasLayer.new()
+		add_child(cl)
+		caption = Label.new()
+		caption.position = Vector2(24, 18)
+		caption.add_theme_font_size_override("font_size", 30)
+		caption.add_theme_color_override("font_outline_color", Color.BLACK)
+		caption.add_theme_constant_override("outline_size", 8)
+		cl.add_child(caption)
+		k = args.find("--caption")
+		if k >= 0:
+			caption.set_meta("pre", args[k + 1])
 	_next.call_deferred()
 
 
+func _camera(dt: float) -> void:
+	var p := player.global_position
+	var nm: String = names[si] if si >= 0 and si < names.size() else ""
+	var close := nm in ["knead", "measure", "beam", "beam_no_tail", "slink"]
+	var want := p + (Vector3(0.9, 0.25, 0.25) if not close else (Vector3(0.75, 0.22, -0.15) if nm != "beam" and nm != "beam_no_tail" else Vector3(0.05, 0.25, 1.1)))
+	if cam.global_position.distance_to(want) > 2.5:
+		cam.global_position = want
+	cam.global_position = cam.global_position.lerp(want, 1.0 - exp(-5.0 * dt))
+	cam.look_at(p + Vector3(0, 0.12, -0.05), Vector3.UP)
+
+
 func _build() -> void:
+	var we := WorldEnvironment.new()
+	var env := Environment.new()
+	env.background_mode = Environment.BG_COLOR
+	env.background_color = Color(0.55, 0.62, 0.7)
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_color = Color(0.6, 0.62, 0.68)
+	env.ambient_light_energy = 0.6
+	we.environment = env
+	add_child(we)
+	var sun := DirectionalLight3D.new()
+	sun.rotation = Vector3(-0.85, 0.6, 0.0)
+	sun.light_energy = 1.2
+	sun.shadow_enabled = true
+	sun.directional_shadow_max_distance = 10.0
+	add_child(sun)
+	for bx_i in 3:
+		var mi := MeshInstance3D.new()
+		var bm := BoxMesh.new()
+		mi.mesh = bm
+		var mat := StandardMaterial3D.new()
+		mat.albedo_color = [Color(0.62, 0.5, 0.36), Color(0.5, 0.42, 0.34), Color(0.45, 0.45, 0.5)][bx_i]
+		mi.material_override = mat
+		match bx_i:
+			0:
+				bm.size = Vector3(60, 1, 200)
+				mi.position = Vector3(0, -0.5, -90)
+			1:
+				bm.size = Vector3(1.5, 0.6, 1.0)
+				mi.position = Vector3(-20, 0.3, -1.7)
+			2:
+				bm.size = Vector3(0.05, 1.0, 4.0)
+				mi.position = Vector3(20, 0.5, 0)
+		add_child(mi)
 	var b := StaticBody3D.new()
 	var cs := CollisionShape3D.new()
 	var bx := BoxShape3D.new()
@@ -82,6 +155,15 @@ func _build() -> void:
 	b.position = Vector3(0, -0.5, -90)
 	b.set_meta("surface", "wood")
 	add_child(b)
+	# a 60 cm high top 1.2 m ahead of the measure spot (x -20)
+	var lb := StaticBody3D.new()
+	var lcs := CollisionShape3D.new()
+	var lbx := BoxShape3D.new()
+	lbx.size = Vector3(1.5, 0.6, 1.0)
+	lcs.shape = lbx
+	lb.add_child(lcs)
+	lb.position = Vector3(-20, 0.3, -1.7)
+	add_child(lb)
 	# a 5 cm beam a metre up (walker et al. 98 used 5.1 cm)
 	var bb := StaticBody3D.new()
 	var bcs := CollisionShape3D.new()
@@ -103,7 +185,7 @@ func _next() -> void:
 		get_tree().quit()
 		return
 	var nm: String = names[si]
-	player.global_position = Vector3(20, 1.02, 0.5) if nm.begins_with("beam") else Vector3(0, 0.02, 0)
+	player.global_position = Vector3(20, 1.02, 0.5) if nm.begins_with("beam") else (Vector3(-20, 0.02, 0) if nm == "measure" else Vector3(0, 0.02, 0))
 	CatRig.tail_balance = nm != "beam_no_tail" and _tail_was
 	player.rig.balance = 1.0 if nm.begins_with("beam") else 0.0
 	player.velocity = Vector3.ZERO
@@ -114,6 +196,8 @@ func _next() -> void:
 	player.rig.gait._ready_done = false
 	player.bot = {"move": Vector2.ZERO, "pitch": -0.1}
 	t = -0.3
+	if caption:
+		caption.text = str(caption.get_meta("pre", "")) + names[si].replace("_", " ")
 	m = {"n": 0, "v": [], "td": [[], [], [], []], "lo": [[], [], [], []], "st": [[], [], [], []], "sw": [[], [], [], []],
 		"mode": [-1, -1, -1, -1], "tlast": [-1.0, -1.0, -1.0, -1.0],
 		"ang": {}, "head_y": [], "chest_y": [], "tail_lat": [], "acc_lat": [], "prev_v": Vector3.ZERO, "roll": []}
@@ -130,6 +214,12 @@ func _physics_process(dt: float) -> void:
 			player.orb_yaw = float(b.orb)
 			b.erase("orb")
 		player.bot = b
+		if names[si] == "knead" and m.get("kn", false) == false and t > 0.5:
+			m.kn = true
+			player.rig.soma.act("knead")
+		if names[si] == "slink" and m.get("sc", false) == false and t > 0.8:
+			m.sc = true
+			player.rig.soma.scare(1.0)
 		if names[si].begins_with("beam") and t > SETTLE:
 			# shove the body sideways every 1.4 s (alternating), like the beam jerked under it
 			var k := int((t - SETTLE) / 1.4)
@@ -157,6 +247,8 @@ static func _ends(n: Node3D) -> Array:
 
 
 func _process(dt: float) -> void:
+	if show and si >= 0 and si < names.size() and dt > 0.0:
+		_camera(dt)
 	if si < 0 or si >= names.size() or dt <= 0.0 or t < SETTLE:
 		return
 	var rig := player.rig
@@ -216,6 +308,17 @@ func _process(dt: float) -> void:
 		m.flex = []
 		m.hind_td = []
 	m.tsw.append(rig.tail_sw)
+	if not m.has("py0"):
+		m.py0 = []
+		m.py1 = []
+		m.pelv = []
+		m.tail_dy = []
+		m.hrel = []
+	m.py0.append((rig.legs[0].paw as Node3D).global_position.y)
+	m.py1.append((rig.legs[1].paw as Node3D).global_position.y)
+	m.pelv.append(rig.pelvis.global_position.y)
+	m.tail_dy.append(rig.tail_segs[6].global_position.y - rig.tail_base.global_position.y)
+	m.hrel.append(rig.head.global_position.y - rig.chest.global_position.y)
 	# blade fulcrum (top of the left blade) height in the chest frame, with the leg's load
 	var btop: Vector3 = (lf.shoulder as Node3D).global_transform * Vector3(0, 0.5, 0)
 	m.blade_y.append((cb.inverse() * (btop - rig.chest.global_position)).y)
@@ -233,6 +336,9 @@ func _process(dt: float) -> void:
 		var tip: Vector3 = rig.tail_base.global_transform.basis.orthonormalized().inverse() * (rig.tail_segs[6].global_position - rig.tail_base.global_position)
 		m.tail_lat.append(tip.x)
 		m.acc_lat.append(acc.x)
+		if not m.has("skin_x"):
+			m.skin_x = []
+		m.skin_x.append(rig.soma.skin.x)
 
 
 static func _mean(a: Array) -> float:
@@ -327,6 +433,8 @@ func _report(n: String) -> void:
 	var tc := 0.52 * pow(maxf(v, 0.2), -0.58)
 	match n:
 		"walk", "walk_fast":
+			if n == "walk_fast":
+				results["walk_pelv"] = _mean(m.pelv)
 			_row(n + "_cycle", cyc, tc * 0.8, tc * 1.25, "s", "halbertsma 83 T=0.52v^-0.58")
 			var tsw := 0.11 * tc + 0.17
 			_row(n + "_swing", swing, tsw * 0.75, tsw * 1.3, "s", "halbertsma 83 swing ~const")
@@ -379,9 +487,28 @@ func _report(n: String) -> void:
 			if n == "beam":
 				m_beam_tsw = m.tsw.duplicate()
 				m_beam_roll = m.roll.duplicate()
+		"knead":
+			# the fore paws tread in turn, ~1-2 hz
+			var ups := 0
+			for q in range(1, m.py0.size()):
+				if float(m.py0[q]) - float(m.py0[0]) > 0.01 and float(m.py0[q - 1]) - float(m.py0[0]) <= 0.01:
+					ups += 1
+			_row("knead_tread_hz", ups / maxf(m.py0.size() / 60.0, 0.1), 0.8, 2.2, "hz", "fore paws tread ~1-2 hz")
+			_row("knead_paws_alternate", -_corr(m.py0, m.py1), 0.4, 1.0, "r", "left, right, left")
+		"slink":
+			results["slink_pelv"] = _mean(m.pelv)
+			if results.has("walk_pelv"):
+				_row("slink_body_lower", (results["walk_pelv"] - results["slink_pelv"]) * 1000.0, 30.0, 120.0, "mm", "scared: flat to the ground")
+			_row("slink_tail_down", -_mean(m.tail_dy) * 1000.0, 10.0, 200.0, "mm", "tail low behind")
+		"measure":
+			var hb := _rom(m.hrel) * 1000.0
+			_row("measure_head_bob", hb, 8.0, 40.0, "mm", "head bob for range before a jump")
 		"zigzag":
 			# a balancing tail swings out against the lateral throw: tip x vs lateral accel
 			_row("zigzag_tail_counter", -_corr(m.tail_lat, m.acc_lat), 0.25, 1.0, "r", "walker 98 tail vs sway")
+			# loose skin lags the body: thrown right, the skin slides left over it
+			_row("zigzag_skin_lags", -_corr(m.skin_x, m.acc_lat), 0.3, 1.0, "r", "loose skin trails the skeleton")
+			_row("zigzag_skin_slide", _rom(m.skin_x) * 1000.0, 2.0, 18.0, "mm", "a few mm of slide")
 
 
 func _summary() -> void:

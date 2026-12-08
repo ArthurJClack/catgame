@@ -66,7 +66,7 @@ func _ready() -> void:
 	k = args.find("--off")
 	if k >= 0:
 		for nm in args[k + 1].split(","):
-			for fn in ["cat_gait.gd", "cat_rig.gd", "cat_player.gd"]:
+			for fn in ["cat_gait.gd", "cat_rig.gd", "cat_player.gd", "cat_soma.gd"]:
 				var sc2: Script = load("res://scripts/" + fn)
 				if sc2.get(nm) != null:
 					sc2.set(nm, false)
@@ -80,6 +80,9 @@ func _ready() -> void:
 		if only.is_empty() or n in only:
 			names.append(n)
 	player = CatPlayer.new()
+	k = args.find("--style")
+	if k >= 0:
+		player.style = args[k + 1]
 	add_child(player)
 	if show:
 		player.set_third_person(true)
