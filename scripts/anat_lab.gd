@@ -105,11 +105,11 @@ func _camera(dt: float) -> void:
 	var p := player.global_position
 	var nm: String = names[si] if si >= 0 and si < names.size() else ""
 	var close := nm in ["knead", "measure", "beam", "beam_no_tail", "slink"]
-	var want := p + (Vector3(0.9, 0.25, 0.25) if not close else (Vector3(0.75, 0.22, -0.15) if nm != "beam" and nm != "beam_no_tail" else Vector3(0.05, 0.25, 1.1)))
+	var want := p + (Vector3(0.9, 0.25, 0.25) if not close else (Vector3(1.05, 0.3, -0.1) if nm != "beam" and nm != "beam_no_tail" else Vector3(0.05, 0.25, 1.1)))
 	if cam.global_position.distance_to(want) > 2.5:
 		cam.global_position = want
 	cam.global_position = cam.global_position.lerp(want, 1.0 - exp(-5.0 * dt))
-	cam.look_at(p + Vector3(0, 0.12, -0.05), Vector3.UP)
+	cam.look_at(p + Vector3(0, 0.16, -0.05), Vector3.UP)
 
 
 func _build() -> void:
